@@ -1,6 +1,8 @@
 
 #include "mod/MyMod.h"
 
+#include <algorithm>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 
@@ -13,8 +15,20 @@ namespace {
 
 constexpr const char* MODULE_ID = "slaoq_levi_shader.graphics";
 
-std::string boolValue(bool value) {
-    return value ? "true" : "false";
+bool parseBool(const std::string& value, bool fallback) {
+    if (value == "true" || value == "1") return true;
+    if (value == "false" || value == "0") return false;
+    return fallback;
+}
+
+int parseInt(const std::string& value, int fallback) {
+    char* end = nullptr;
+    long result = std::strtol(value.c_str(), &end, 10);
+
+    if (end == value.c_str() || *end != '\0')
+        return fallback;
+
+    return static_cast<int>(std::clamp(result, 0L, 10000L));
 }
 
 void unregisterGraphicsModule() {
@@ -32,9 +46,9 @@ ClangeMeMod::ClangeMeMod()
     : mSelf(*ll::mod::NativeMod::current()) {}
 
 bool ClangeMeMod::load() {
-    auto &self = getSelf();
+    auto& self = getSelf();
 
-    self.getLogger().debug("Loading SlaoqLeviShader...");
+    self.getLogger().info("Loading SlaoqLeviShader...");
 
     std::error_code ec;
 
@@ -54,76 +68,86 @@ bool ClangeMeMod::load() {
 
     mConfig = mConfigFile->value();
 
-    self.getLogger().info("SlaoqLeviShader loaded");
+    self.getLogger().info("SlaoqLeviShader config loaded");
 
     return true;
 }
 
 bool ClangeMeMod::enable() {
-    auto &self = getSelf();
+    auto& self = getSelf();
 
-    self.getLogger().info("Registering SlaoqLeviShader menu...");
+    self.getLogger().info("Registering graphics menu...");
 
     auto builder = pl::modmenu::ModuleBuilder(
         MODULE_ID,
-        "SlaoqLeviShader Graphics"
+        "SlaoqLeviShader"
     );
 
     builder
         .modId(self.getId())
         .description("Graphics settings for SlaoqLeviShader")
         .defaultEnabled(mConfig.enabled)
+        .onToggle(onModuleToggle)
 
         .config("dynamicShadows", "Dynamic Shadows",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.dynamicShadows))
+            mConfig.dynamicShadows ? "true" : "false")
 
         .config("realisticLighting", "Realistic Lighting",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.realisticLighting))
+            mConfig.realisticLighting ? "true" : "false")
 
         .config("improvedWater", "Improved Water",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.improvedWater))
+            mConfig.improvedWater ? "true" : "false")
 
         .config("realisticFog", "Realistic Fog",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.realisticFog))
+            mConfig.realisticFog ? "true" : "false")
 
         .config("naturalColors", "Natural Colors",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.naturalColors))
+            mConfig.naturalColors ? "true" : "false")
 
         .config("reflections", "Reflections",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.reflections))
+            mConfig.reflections ? "true" : "false")
 
         .config("enhancedSky", "Enhanced Sky",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.enhancedSky))
+            mConfig.enhancedSky ? "true" : "false")
 
         .config("bloom", "Bloom / Glow",
             pl::modmenu::ConfigType::Toggle,
-            boolValue(mConfig.bloom))
+            mConfig.bloom ? "true" : "false")
 
         .config("bloomIntensity", "Bloom Intensity",
             pl::modmenu::ConfigType::SliderInt,
-            std::to_string(mConfig.bloomIntensity),
-            "0", "200")
+            std::to_string(mConfig.bloomIntensity), "0", "200")
+
+        .config("bloomThreshold", "Bloom Threshold",
+            pl::modmenu::ConfigType::SliderInt,
+            std::to_string(mConfig.bloomThreshold), "0", "200")
 
         .config("saturation", "Saturation",
             pl::modmenu::ConfigType::SliderInt,
-            std::to_string(mConfig.saturation),
-            "0", "200")
+            std::to_string(mConfig.saturation), "0", "200")
 
         .config("brightness", "Brightness",
             pl::modmenu::ConfigType::SliderInt,
-            std::to_string(mConfig.brightness),
-            "0", "200");
+            std::to_string(mConfig.brightness), "0", "200")
 
-    const bool registered = builder.registerModule();
+        .config("fogDistance", "Fog Distance",
+            pl::modmenu::ConfigType::SliderInt,
+            std::to_string(mConfig.fogDistance), "0", "200")
 
-    if (!registered) {
+        .config("waterIntensity", "Water Intensity",
+            pl::modmenu::ConfigType::SliderInt,
+            std::to_string(mConfig.waterIntensity), "0", "200")
+
+        .onConfigChanged(onConfigChanged);
+
+    if (!builder.registerModule()) {
         self.getLogger().error("Failed to register graphics menu");
         return false;
     }
@@ -133,20 +157,89 @@ bool ClangeMeMod::enable() {
     return true;
 }
 
+void ClangeMeMod::onModuleToggle(
+    std::string_view moduleId,
+    bool enabled
+) {
+    if (moduleId != MODULE_ID) return;
+
+    auto& mod = instance();
+
+    if (!mod.mConfigFile) return;
+
+    auto& config = mod.mConfigFile->value();
+
+    config.enabled = enabled;
+    mod.mConfig = config;
+
+    if (!mod.mConfigFile->save()) {
+        mod.getSelf().getLogger().warn("Failed to save module state");
+    }
+}
+
+void ClangeMeMod::onConfigChanged(
+    std::string_view moduleId,
+    std::string_view key,
+    std::string_view value
+) {
+    if (moduleId != MODULE_ID) return;
+
+    auto& mod = instance();
+
+    if (!mod.mConfigFile) return;
+
+    auto& config = mod.mConfigFile->value();
+    std::string val(value);
+
+    if (key == "dynamicShadows")
+        config.dynamicShadows = parseBool(val, config.dynamicShadows);
+    else if (key == "realisticLighting")
+        config.realisticLighting = parseBool(val, config.realisticLighting);
+    else if (key == "improvedWater")
+        config.improvedWater = parseBool(val, config.improvedWater);
+    else if (key == "realisticFog")
+        config.realisticFog = parseBool(val, config.realisticFog);
+    else if (key == "naturalColors")
+        config.naturalColors = parseBool(val, config.naturalColors);
+    else if (key == "reflections")
+        config.reflections = parseBool(val, config.reflections);
+    else if (key == "enhancedSky")
+        config.enhancedSky = parseBool(val, config.enhancedSky);
+    else if (key == "bloom")
+        config.bloom = parseBool(val, config.bloom);
+    else if (key == "bloomIntensity")
+        config.bloomIntensity = std::clamp(parseInt(val, config.bloomIntensity), 0, 200);
+    else if (key == "bloomThreshold")
+        config.bloomThreshold = std::clamp(parseInt(val, config.bloomThreshold), 0, 200);
+    else if (key == "saturation")
+        config.saturation = std::clamp(parseInt(val, config.saturation), 0, 200);
+    else if (key == "brightness")
+        config.brightness = std::clamp(parseInt(val, config.brightness), 0, 200);
+    else if (key == "fogDistance")
+        config.fogDistance = std::clamp(parseInt(val, config.fogDistance), 0, 200);
+    else if (key == "waterIntensity")
+        config.waterIntensity = std::clamp(parseInt(val, config.waterIntensity), 0, 200);
+    else
+        return;
+
+    mod.mConfig = config;
+
+    if (!mod.mConfigFile->save()) {
+        mod.getSelf().getLogger().warn("Failed to save graphics config");
+    }
+}
+
 bool ClangeMeMod::disable() {
     unregisterGraphicsModule();
-
     getSelf().getLogger().info("SlaoqLeviShader disabled");
-
     return true;
 }
 
 bool ClangeMeMod::unload() {
     unregisterGraphicsModule();
+    mConfigFile.reset();
 
     getSelf().getLogger().info("SlaoqLeviShader unloaded");
-
-    mConfigFile.reset();
 
     return true;
 }
